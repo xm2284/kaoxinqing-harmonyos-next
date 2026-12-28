@@ -2,17 +2,29 @@ import { fileIo } from '@kit.CoreFileKit';
 import { audio } from '@kit.AudioKit';
 
 export class AffirmationAudioService {
+  private static async readAudio(path: string): Promise<Uint8Array> {
+    const file: fileIo.File = await fileIo.open(path, fileIo.OpenMode.READ_ONLY);
+    try {
+      const stat: fileIo.Stat = await fileIo.stat(file.fd);
+      if (stat.size <= 0) {
+        return new Uint8Array(0);
+      }
+      const buffer: ArrayBuffer = new ArrayBuffer(stat.size);
+      const bytesRead: number = await fileIo.read(file.fd, buffer);
+      return new Uint8Array(buffer, 0, bytesRead);
+    } finally {
+      await fileIo.close(file);
+    }
+  }
+
   static async play(path: string): Promise<void> {
-    const file: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
+    const source: Uint8Array = await AffirmationAudioService.readAudio(path);
+    if (source.length === 0) {
+      return;
+    }
     let renderer: audio.AudioRenderer | undefined = undefined;
     let writeDataCallback: audio.AudioRendererWriteDataCallback | undefined = undefined;
     try {
-      const stat: fileIo.Stat = fileIo.statSync(path);
-      if (stat.size <= 0) {
-        return;
-      }
-      const buffer: ArrayBuffer = new ArrayBuffer(stat.size);
-      fileIo.readSync(file.fd, buffer);
       const options: audio.AudioRendererOptions = {
         streamInfo: {
           samplingRate: audio.AudioSamplingRate.SAMPLE_RATE_16000,
@@ -27,7 +39,6 @@ export class AffirmationAudioService {
       };
       const activeRenderer: audio.AudioRenderer = await audio.createAudioRenderer(options);
       renderer = activeRenderer;
-      const source: Uint8Array = new Uint8Array(buffer);
       let offset: number = 0;
       writeDataCallback = (data: ArrayBuffer): audio.AudioDataCallbackResult => {
         const output: Uint8Array = new Uint8Array(data);
@@ -44,13 +55,12 @@ export class AffirmationAudioService {
       };
       activeRenderer.on('writeData', writeDataCallback);
       const reached: Promise<void> = new Promise<void>((resolve: () => void) => {
-        activeRenderer.on('markReach', Math.max(1, Math.floor(stat.size / 2)), () => { resolve(); });
+        activeRenderer.on('markReach', Math.max(1, Math.floor(source.length / 2)), () => { resolve(); });
       });
       await activeRenderer.start();
       await reached;
       await activeRenderer.stop();
     } finally {
-      fileIo.closeSync(file);
       if (renderer !== undefined) {
         if (writeDataCallback !== undefined) {
           renderer.off('writeData', writeDataCallback);
